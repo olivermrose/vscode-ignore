@@ -1,21 +1,28 @@
-import { Position, window, workspace, WorkspaceEdit } from "vscode";
+import path from "node:path";
+
+import { window, workspace } from "vscode";
 import type { Uri } from "vscode";
-import { promptTemplate } from "../util";
+
+import { isIgnoreDocument } from "../util";
+import { pickTemplates } from "../util/templates";
+import { appendAndSave } from "../util/workspace";
 
 export async function chooseTemplate(uri?: Uri): Promise<void> {
-	const document = window.activeTextEditor?.document;
+	const document = uri
+		? await workspace.openTextDocument(uri)
+		: window.activeTextEditor?.document;
 
-	if (!document) {
-		await window.showErrorMessage("Could not apply template, no active text editor");
+	if (!document || !isIgnoreDocument(document)) {
+		void window.showErrorMessage("Open an ignore file to add a template to it.");
 		return;
 	}
 
-	const template = await promptTemplate();
-	if (!template) return;
+	const template = await pickTemplates({
+		title: `Add Templates to ${path.basename(document.fileName)}`,
+	});
+	if (!template) {
+		return;
+	}
 
-	const edit = new WorkspaceEdit();
-	edit.insert(uri ?? document.uri, new Position(0, 0), template);
-
-	await workspace.applyEdit(edit);
-	await document.save();
+	await appendAndSave(document, template, "paragraph");
 }

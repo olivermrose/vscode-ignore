@@ -4,11 +4,14 @@
 		"outDir": "dist",
 		"strict": true,
 		"skipLibCheck": true,
-		"target": "ESNext",
+		"target": "ES2022",
 		"module": "Preserve",
 		"moduleDetection": "force",
 		"esModuleInterop": true,
 		"verbatimModuleSyntax": true,
-		"resolveJsonModule": true
-	}
+		"resolveJsonModule": true,
+		"lib": ["ES2023"],
+		"types": ["node"]
+	},
+	"include": ["src", "test", "*.ts"]
 }

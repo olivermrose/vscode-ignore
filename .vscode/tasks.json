@@ -6,7 +6,17 @@
 			"type": "npm",
 			"script": "watch",
 			"isBackground": true,
-			"problemMatcher": "$tsup-watch",
+			"problemMatcher": {
+				"owner": "rolldown",
+				"pattern": {
+					"regexp": "^\\s*(?:\\[\\w+\\]\\s*)?Error:\\s*(.*)$",
+					"message": 1
+				},
+				"background": {
+					"beginsPattern": "rebuilding\\.\\.\\.|Rebuilt|Error",
+					"endsPattern": "waiting for changes"
+				}
+			},
 			"presentation": {
 				"reveal": "never"
 			},

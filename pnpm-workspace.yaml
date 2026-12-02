@@ -1,0 +1,9 @@
+minimumReleaseAgeExcludePrune: true
+
+trustPolicy: no-downgrade
+
+shellEmulator: true
+
+onlyBuiltDependencies:
+    - esbuild
+    - "@vscode/vsce-sign"

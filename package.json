@@ -1,22 +1,27 @@
 {
 	"name": "vscode-ignore",
 	"displayName": "VSCode Ignore",
-	"description": "Language features for `.*ignore` files",
+	"description": "Syntax highlighting, completions, diagnostics, and templates for .gitignore, .dockerignore, and 40+ other ignore files",
 	"icon": "./assets/dot-ignore.png",
 	"main": "./dist/extension.js",
-	"version": "3.1.0",
+	"version": "4.0.0",
 	"publisher": "Breadnaught",
 	"license": "MIT",
-	"packageManager": "pnpm@10.26.0",
+	"packageManager": "pnpm@10.34.9",
 	"engines": {
-		"vscode": "^1.90.0"
+		"vscode": "^1.110.0"
 	},
 	"scripts": {
 		"vscode:prepublish": "pnpm build",
 		"package": "vsce package --no-dependencies",
-		"build": "tsup",
-		"watch": "tsup --watch",
-		"lint": "eslint \"src/**\" --fix && prettier --write \"src/**\""
+		"build": "rolldown -c",
+		"watch": "rolldown -c --watch",
+		"typecheck": "tsc -p .",
+		"test": "vitest run",
+		"test:integration": "rolldown -c test/integration/rolldown.config.ts && rolldown -c && node out/integration/runTest.js",
+		"lint": "oxlint --fix && oxfmt",
+		"format": "oxfmt",
+		"check": "tsc -p . && oxlint --deny-warnings && oxfmt --check && vitest run"
 	},
 	"repository": {
 		"type": "git",
@@ -27,28 +32,26 @@
 	],
 	"keywords": [
 		"ignore",
+		"gitignore",
+		"dockerignore",
+		"npmignore",
+		"prettierignore",
 		"template",
-		"file",
-		"folder",
-		"path",
-		"git",
-		"directory",
-		"glob"
+		"glob",
+		"git"
 	],
-	"dependencies": {
-		"@octokit/request": "^10.0.7",
-		"fast-glob": "^3.3.3"
-	},
 	"devDependencies": {
-		"@antfu/eslint-config": "^6.7.3",
-		"@types/node": "^25.0.3",
-		"@types/vscode": "^1.90.0",
-		"@vscode/vsce": "^3.7.1",
-		"eslint": "^9.39.2",
-		"eslint-config-prettier": "^10.1.8",
-		"prettier": "^3.7.4",
-		"tsup": "^8.5.1",
-		"typescript": "^5.9.3"
+		"@types/mocha": "^10.0.10",
+		"@types/node": "^26.6.11",
+		"@types/vscode": "1.110.0",
+		"@vscode/test-electron": "^3.1.0",
+		"@vscode/vsce": "^4.1.1",
+		"mocha": "^12.0.3",
+		"oxfmt": "^0.81.0",
+		"oxlint": "^1.96.0",
+		"rolldown": "^1.3.4",
+		"typescript": "^6.0.3",
+		"vitest": "^5.1.2"
 	},
 	"contributes": {
 		"languages": [
@@ -64,17 +67,23 @@
 					".bzrignore",
 					".cfignore",
 					".chefignore",
+					".containerignore",
+					".cursorignore",
+					".cvsignore",
 					".deployignore",
 					".distignore",
 					".dockerignore",
 					".ebignore",
 					".eleventyignore",
 					".eslintignore",
+					".fdignore",
 					".flooignore",
 					".gcloudignore",
+					".geminiignore",
 					".gitignore",
 					".helmignore",
 					".hgignore",
+					".ignore",
 					".jpmignore",
 					".jshintignore",
 					".markdownlintignore",
@@ -84,12 +93,13 @@
 					".nuxtignore",
 					".p4ignore",
 					".prettierignore",
+					".rgignore",
 					".slugignore",
-					".solhint",
+					".solhintignore",
+					".stignore",
 					".stylelintignore",
 					".stylintignore",
 					".swagger-codegen-ignore",
-					".stignore",
 					".terraformignore",
 					".tfignore",
 					".tokeignore",
@@ -100,6 +110,7 @@
 				],
 				"filenamePatterns": [
 					"**/.*ignore",
+					"**/*.dockerignore",
 					"**/.git/info/exclude",
 					"**/.config/git/ignore"
 				],
@@ -120,37 +131,55 @@
 				"ignore.codeLensMatches": {
 					"type": "boolean",
 					"default": true,
-					"description": "Show the number of matches for each pattern as a CodeLens."
+					"description": "Show how many files and folders each pattern matches as a CodeLens."
 				},
 				"ignore.lint.coveredPatterns": {
 					"type": "string",
 					"enum": [
 						"off",
+						"hint",
+						"info",
 						"warn",
 						"error"
 					],
 					"default": "warn",
-					"description": "Disallow patterns that are already covered by other patterns."
+					"description": "Report patterns that have no effect because other patterns already cover everything they match."
 				},
 				"ignore.lint.duplicatePatterns": {
 					"type": "string",
 					"enum": [
 						"off",
+						"hint",
+						"info",
 						"warn",
 						"error"
 					],
 					"default": "warn",
-					"description": "Disallow duplicate patterns."
+					"description": "Report patterns that are defined more than once."
+				},
+				"ignore.lint.ineffectiveNegations": {
+					"type": "string",
+					"enum": [
+						"off",
+						"hint",
+						"info",
+						"warn",
+						"error"
+					],
+					"default": "warn",
+					"description": "Report negated (`!`) patterns that can't take effect because a parent directory is excluded. Git doesn't look inside excluded directories, so their contents can't be re-included."
 				},
 				"ignore.lint.unusedPatterns": {
 					"type": "string",
 					"enum": [
 						"off",
+						"hint",
+						"info",
 						"warn",
 						"error"
 					],
 					"default": "off",
-					"description": "Disallow patterns that don't have any matches. This is `off` by default because most ignore templates include general patterns that won't always be used."
+					"description": "Report patterns that don't match any files. This is `off` by default because most ignore templates include general patterns that won't always be used."
 				},
 				"ignore.newFileConflictBehavior": {
 					"type": "string",
@@ -165,47 +194,120 @@
 						"Always prompt what to do when an ignore file already exists."
 					],
 					"default": "prompt",
-					"description": "Default behavior when attempting to create a new ignore file and an ignore file already exists."
+					"description": "What to do when creating an ignore file from a template and that file already exists."
 				},
 				"ignore.promptOnEmptyFile": {
 					"type": "boolean",
 					"default": true,
-					"description": "Show the choose template prompt when an empty ignore file is detected."
+					"description": "Offer to add templates when an empty ignore file is opened."
 				}
 			}
 		},
 		"menus": {
-			"explorer/context": [
+			"commandPalette": [
+				{
+					"command": "ignore.chooseTemplate",
+					"when": "editorLangId == ignore"
+				},
+				{
+					"command": "ignore.checkPath",
+					"when": "workspaceFolderCount > 0"
+				},
 				{
 					"command": "ignore.ignorePath",
-					"when": "resourceLangId != unknown",
-					"group": "2_workspace"
-				},
+					"when": "workspaceFolderCount > 0"
+				}
+			],
+			"explorer/context": [
 				{
 					"command": "ignore.newFile",
-					"when": "resourceLangId != unknown",
-					"group": "2_workspace"
+					"when": "explorerResourceIsFolder",
+					"group": "navigation@10"
 				},
 				{
-					"command": "ignore.newFile",
-					"when": "resourceLangId == unknown",
-					"group": "2_navigation"
+					"command": "ignore.ignorePath",
+					"group": "7_modification@10"
+				},
+				{
+					"command": "ignore.checkPath",
+					"when": "!listMultiSelection",
+					"group": "7_modification@11"
+				}
+			],
+			"editor/title/context": [
+				{
+					"command": "ignore.ignorePath",
+					"when": "resourceScheme == file",
+					"group": "2_files@10"
+				},
+				{
+					"command": "ignore.checkPath",
+					"when": "resourceScheme == file",
+					"group": "2_files@11"
 				}
 			]
 		},
 		"commands": [
 			{
+				"command": "ignore.checkPath",
+				"title": "Check Ignore Status",
+				"category": "Ignore"
+			},
+			{
 				"command": "ignore.chooseTemplate",
-				"title": "Ignore: Choose Template"
+				"title": "Add Templates",
+				"category": "Ignore"
 			},
 			{
 				"command": "ignore.ignorePath",
-				"title": "Ignore: Ignore Path"
+				"title": "Add to Ignore File",
+				"category": "Ignore"
 			},
 			{
 				"command": "ignore.newFile",
-				"title": "Ignore: New File"
+				"title": "New Ignore File...",
+				"category": "Ignore"
+			}
+		],
+		"languageModelTools": [
+			{
+				"name": "checkIgnoreStatus",
+				"displayName": "Check Ignore Status",
+				"toolReferenceName": "ignoreStatus",
+				"canBeReferencedInPrompt": true,
+				"icon": "$(eye-closed)",
+				"userDescription": "Check whether paths are excluded by .gitignore, .dockerignore, and other ignore files, and which pattern is responsible.",
+				"modelDescription": "Checks whether files or folders are excluded by the workspace's ignore files (.gitignore, .git/info/exclude, .dockerignore, .npmignore, .prettierignore, .vscodeignore, and others), and reports the exact ignore file, line number, and pattern that decides each result, including exclusion through a parent directory. Use it to explain why a file is or isn't ignored, to check whether a path would be ignored before creating it, or before editing an ignore file. Paths may be absolute or relative to a workspace folder, and don't need to exist.",
+				"tags": [
+					"ignore",
+					"gitignore",
+					"dockerignore"
+				],
+				"inputSchema": {
+					"type": "object",
+					"properties": {
+						"paths": {
+							"type": "array",
+							"items": {
+								"type": "string"
+							},
+							"description": "Absolute paths, or paths relative to a workspace folder, to check. At most 50."
+						}
+					},
+					"required": [
+						"paths"
+					]
+				}
 			}
 		]
+	},
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": true
+		},
+		"virtualWorkspaces": {
+			"supported": "limited",
+			"description": "Match counts, diagnostics, and path completions require files on disk."
+		}
 	}
 }

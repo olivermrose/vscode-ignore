@@ -1,0 +1,59 @@
+name: Publish
+
+on:
+    push:
+        tags: ["v*"]
+
+permissions:
+    contents: write # Create the GitHub release
+    id-token: write # Marketplace trusted publishing (OIDC)
+
+concurrency:
+    group: publish
+    cancel-in-progress: false
+
+jobs:
+    publish:
+        runs-on: ubuntu-latest
+        environment: marketplace
+        steps:
+            - uses: actions/checkout@v4
+            - uses: pnpm/action-setup@v4
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: pnpm
+            - run: pnpm install --frozen-lockfile
+
+            - name: Check the tag matches package.json
+              run: |
+                  version="v$(node -p "require('./package.json').version")"
+                  if [ "$version" != "$GITHUB_REF_NAME" ]; then
+                    echo "::error::Tag $GITHUB_REF_NAME doesn't match package.json version $version"
+                    exit 1
+                  fi
+
+            - run: pnpm check
+            - name: Integration tests
+              run: xvfb-run -a pnpm test:integration
+
+            - name: Package
+              run: pnpm exec vsce package --no-dependencies --out "vscode-ignore-$GITHUB_REF_NAME.vsix"
+
+            - name: Publish to the Visual Studio Marketplace
+              run: pnpm exec vsce publish --oidc --packagePath "vscode-ignore-$GITHUB_REF_NAME.vsix"
+
+            - name: Create the GitHub release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  # Use this version's changelog section as the release notes
+                  awk -v heading="## ${GITHUB_REF_NAME#v}" '$0 == heading { found = 1; next } /^## / { found = 0 } found' CHANGELOG.md > notes.md
+
+                  if [ -s notes.md ]; then
+                    notes=(--notes-file notes.md)
+                  else
+                    notes=(--generate-notes)
+                  fi
+
+                  gh release create "$GITHUB_REF_NAME" "vscode-ignore-$GITHUB_REF_NAME.vsix" --title "$GITHUB_REF_NAME" --verify-tag "${notes[@]}"

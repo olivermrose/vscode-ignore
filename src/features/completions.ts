@@ -1,94 +1,134 @@
-import fs from "node:fs";
 import path from "node:path";
-import glob from "fast-glob";
-import { FileType, CompletionItemKind as Kind, Position, Range, Uri, workspace } from "vscode";
-import type { CompletionItem, CompletionItemProvider } from "vscode";
 
-const triggerSuggest = {
-	title: "",
-	command: "editor.action.triggerSuggest",
-};
+import { CompletionItem, CompletionItemKind, Range, workspace } from "vscode";
+import type { CancellationToken, CompletionItemProvider, Position, TextDocument } from "vscode";
 
-export const provideCompletionItems: CompletionItemProvider["provideCompletionItems"] = async (
-	document,
-	position,
-	token,
-	ctx,
-) => {
-	const completions: CompletionItem[] = [];
+import type { FileTree } from "../language/fileTree";
+import { getPatternRoot } from "../language/flavors";
+import { escapePattern } from "../language/pattern";
 
-	const line = document.lineAt(position.line).text.trim();
-	const prevChar = line[position.character - 2];
+const TRIGGER_SUGGEST = { title: "", command: "editor.action.triggerSuggest" };
+const MAX_EXTENSION_SCAN = 5_000;
 
-	if (line === "") {
-		completions.push({
-			label: "!",
-			kind: Kind.Operator,
-			command: triggerSuggest,
+export class IgnoreCompletionProvider implements CompletionItemProvider {
+	public static readonly triggerCharacters = ["/", "!", ".", "*"];
+
+	public constructor(private readonly tree: FileTree) {}
+
+	public async provideCompletionItems(
+		document: TextDocument,
+		position: Position,
+		token: CancellationToken,
+	): Promise<CompletionItem[]> {
+		const before = document.lineAt(position.line).text.slice(0, position.character);
+		const indent = before.search(/\S/);
+		const prefix = indent === -1 ? "" : before.slice(indent);
+
+		if (prefix.startsWith("#")) {
+			return [];
+		}
+
+		const root = getPatternRoot(document.uri.fsPath);
+		if (!root || document.uri.scheme !== "file") {
+			return [];
+		}
+
+		let bodyStart = indent === -1 ? position.character : indent;
+		let body = prefix;
+
+		for (const operator of ["!", "/"]) {
+			if (body.startsWith(operator)) {
+				body = body.slice(1);
+				bodyStart++;
+			}
+		}
+
+		const lastSlash = body.lastIndexOf("/");
+		const directory = body.slice(0, lastSlash + 1);
+		const segment = body.slice(lastSlash + 1);
+		const segmentStart = bodyStart + lastSlash + 1;
+
+		if (/[*?[]/.test(directory)) {
+			return [];
+		}
+
+		if (segment.startsWith("*.")) {
+			const range = new Range(
+				position.line,
+				segmentStart + 2,
+				position.line,
+				position.character,
+			);
+
+			return this.#extensionCompletions(range, token);
+		}
+
+		const items: CompletionItem[] = [];
+
+		if (!prefix) {
+			const negate = new CompletionItem("!", CompletionItemKind.Operator);
+			negate.detail = "Re-include paths excluded by an earlier pattern";
+			negate.command = TRIGGER_SUGGEST;
+
+			items.push(negate);
+		}
+
+		const target = path.join(root, ...directory.split("/").filter(Boolean).map(unescape));
+		const entries = (await this.tree.read(target)) ?? [];
+		const range = new Range(position.line, segmentStart, position.line, position.character);
+
+		for (const entry of entries) {
+			if (entry.name === ".git" || path.join(target, entry.name) === document.uri.fsPath) {
+				continue;
+			}
+
+			const suffix = entry.isDirectory ? "/" : "";
+			const item = new CompletionItem(
+				entry.name + suffix,
+				entry.isDirectory ? CompletionItemKind.Folder : CompletionItemKind.File,
+			);
+
+			item.range = range;
+			item.insertText = escapePattern(entry.name) + suffix;
+			item.filterText = item.insertText;
+			item.sortText = `${entry.isDirectory ? 0 : 1}_${entry.name}`;
+
+			if (entry.isDirectory) {
+				item.command = TRIGGER_SUGGEST;
+			}
+
+			items.push(item);
+		}
+
+		return items;
+	}
+
+	async #extensionCompletions(range: Range, token: CancellationToken): Promise<CompletionItem[]> {
+		const files = await workspace.findFiles("**/*.*", undefined, MAX_EXTENSION_SCAN, token);
+		const counts = new Map<string, number>();
+
+		for (const file of files) {
+			const extension = path.extname(file.fsPath).slice(1);
+
+			if (extension) {
+				counts.set(extension, (counts.get(extension) ?? 0) + 1);
+			}
+		}
+
+		return [...counts].map(([extension, count]) => {
+			const item = new CompletionItem(extension, CompletionItemKind.Constant);
+
+			item.range = range;
+			item.insertText = escapePattern(extension);
+			item.detail = `${count.toLocaleString()} in workspace`;
+			// Most common extensions first
+			item.sortText = String(MAX_EXTENSION_SCAN - count).padStart(5, "0");
+
+			return item;
 		});
 	}
+}
 
-	const globStars = [
-		{ label: "*", kind: Kind.Operator, command: triggerSuggest },
-		{ label: "**", kind: Kind.Operator, command: triggerSuggest },
-	];
-
-	if (line.endsWith("/") || line === "") {
-		completions.push(...globStars);
-	} else if (line.endsWith(".")) {
-		completions.push(...globStars.map((star) => ({ ...star, insertText: `/${star.label}` })));
-	}
-
-	if (line.endsWith("*") && prevChar !== "*") {
-		const files = await workspace.findFiles(line, null, undefined, token);
-		const extensions = new Set(files.map((file) => path.extname(file.fsPath)));
-
-		for (const extension of extensions) {
-			completions.push({
-				label: extension,
-				kind: Kind.Constant,
-				range: new Range(new Position(position.line, line.lastIndexOf("*") + 1), position),
-			});
-		}
-
-		return completions;
-	}
-
-	const cwd = workspace.getWorkspaceFolder(document.uri);
-	if (!cwd) return [];
-
-	const normalized = path.normalize(line.replace(/!/g, ""));
-	const parent = normalized.startsWith("/") ? cwd.uri.fsPath : path.dirname(document.fileName);
-
-	let folder = path.join(parent, normalized);
-
-	if (!ctx.triggerCharacter && !fs.existsSync(folder)) {
-		folder = path.dirname(folder);
-	}
-
-	try {
-		const files = await workspace.fs.readDirectory(Uri.file(folder));
-
-		for (const [file, type] of files) {
-			if (file === path.basename(document.fileName)) continue;
-
-			const isFile = type === FileType.File;
-			const name = file + (isFile ? "" : "/");
-
-			completions.push({
-				label: name,
-				kind: isFile ? Kind.File : Kind.Folder,
-				sortText: `${type & 1}_${file}`,
-				insertText: glob.escapePath(name),
-				// FIXME: For some reason, adding a range causes '!' to not trigger completions
-				range: new Range(new Position(position.line, line.lastIndexOf("/") + 1), position),
-				command: isFile ? undefined : triggerSuggest,
-			});
-		}
-	} catch {
-		// TODO: Glob completions
-		return [];
-	}
-
-	return completions;
-};
+function unescape(segment: string): string {
+	return segment.replace(/\\(.)/g, "$1");
+}

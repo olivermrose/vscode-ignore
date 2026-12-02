@@ -1,0 +1,10 @@
+{
+	"$schema": "./node_modules/oxfmt/configuration_schema.json",
+	"printWidth": 100,
+	"tabWidth": 4,
+	"useTabs": true,
+	"endOfLine": "lf",
+	"sortPackageJson": false,
+	"sortImports": true,
+	"ignorePatterns": ["dist", "out", ".vscode-test", "pnpm-lock.yaml"]
+}
