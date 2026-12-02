@@ -21,3 +21,19 @@ jobs:
             - run: pnpm install --frozen-lockfile
             - run: pnpm check
             - run: pnpm package
+
+    integration:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: pnpm/action-setup@v4
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: pnpm
+            - run: pnpm install --frozen-lockfile
+            # Runs the extension inside the minimum supported VS Code, then the latest
+            - run: xvfb-run -a pnpm test:integration
+            - run: xvfb-run -a node out/integration/runTest.js
+              env:
+                  VSCODE_VERSION: stable
