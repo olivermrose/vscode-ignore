@@ -1,13 +1,17 @@
+.github/
 .vscode/
 src/
-tests/
+test/
+dist/**/*.map
 
 .gitignore
-.prettierignore
-.prettierrc
-config.json
-tsconfig.json
-tsup.config.ts
-eslint.config.mjs
+.oxfmtrc.json
+.oxlintrc.json
 pnpm-lock.yaml
-TODO.md
+pnpm-workspace.yaml
+tsconfig.json
+rolldown.config.ts
+out/
+.vscode-test/
+vitest.config.ts
+.claude/

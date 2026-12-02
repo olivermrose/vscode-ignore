@@ -26,11 +26,11 @@
 		},
 		"comment": {
 			"name": "comment.line.number-sign.ignore",
-			"begin": "#",
+			"begin": "^(#)",
 			"end": "$",
 			"beginCaptures": {
-				"0": {
-					"name": "markup.punctuation.quote.beginning"
+				"1": {
+					"name": "punctuation.definition.comment.ignore"
 				}
 			}
 		},
@@ -41,7 +41,7 @@
 		"pathspec": {
 			"name": "meta.type.name.ignore",
 			"begin": "(?=[^#\\s])",
-			"end": "$|(?=#)",
+			"end": "$",
 			"patterns": [
 				{
 					"include": "#escape"
@@ -67,7 +67,7 @@
 				},
 				{
 					"name": "entity.other.attribute-name.path.ignore",
-					"match": "[^\\[\\]\\\\*?#/\\s]+"
+					"match": "[^\\[\\]\\\\*?/\\s]+"
 				}
 			]
 		},

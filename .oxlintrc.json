@@ -1,0 +1,48 @@
+{
+	"$schema": "./node_modules/oxlint/configuration_schema.json",
+	"plugins": ["typescript", "unicorn", "oxc", "import", "node", "vitest"],
+	"categories": {
+		"correctness": "error",
+		"suspicious": "warn",
+		"perf": "warn"
+	},
+	"env": {
+		"node": true,
+		"es2024": true
+	},
+	"ignorePatterns": ["dist", "out", ".vscode-test"],
+	"rules": {
+		"curly": ["error", "all"],
+		"eqeqeq": [
+			"error",
+			"always",
+			{
+				"null": "ignore"
+			}
+		],
+		"no-labels": "error",
+		"no-var": "error",
+		"prefer-const": "error",
+		"no-unused-vars": "warn",
+		"import/no-duplicates": "error",
+		"typescript/consistent-type-imports": "error",
+		"typescript/consistent-type-definitions": ["error", "interface"],
+		"typescript/no-non-null-asserted-optional-chain": "error",
+		"unicorn/prefer-node-protocol": "error",
+		"no-await-in-loop": "off",
+		"vitest/valid-expect": [
+			"error",
+			{
+				"maxArgs": 2
+			}
+		]
+	},
+	"overrides": [
+		{
+			"files": ["test/integration/**"],
+			"rules": {
+				"vitest/expect-expect": "off"
+			}
+		}
+	]
+}

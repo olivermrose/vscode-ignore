@@ -1,172 +1,281 @@
-import { DiagnosticSeverity, languages } from "vscode";
-import type { Diagnostic, TextDocument } from "vscode";
-import { parse } from "../language/parse";
-import { getConfig, isIgnoreFile } from "../util";
-import type { IgnoreFile, IgnorePattern } from "../language/parse";
-import type { LintSeverity } from "../util";
+import {
+	CancellationError,
+	Diagnostic,
+	DiagnosticRelatedInformation,
+	DiagnosticTag,
+	languages,
+	Location,
+	window,
+	workspace,
+} from "vscode";
+import type { DiagnosticSeverity, Disposable, TextDocument } from "vscode";
 
-export const collection = languages.createDiagnosticCollection("ignore");
+import { findDuplicates } from "../language/analyze";
+import { patternRange } from "../language/analyzer";
+import type { DocumentAnalysis, IgnoreAnalyzer } from "../language/analyzer";
+import { config, isIgnoreDocument } from "../util";
+import type { LintRule } from "../util";
 
 export enum DiagnosticCode {
 	CoveredPattern = "covered-pattern",
 	DuplicatePattern = "duplicate-pattern",
+	IneffectiveNegation = "ineffective-negation",
 	UnusedPattern = "unused-pattern",
 }
 
-export async function update(document: TextDocument): Promise<void> {
-	if (!isIgnoreFile(document)) return;
+/**
+ * Diagnostics that are fixed by deleting the pattern.
+ */
+export const REMOVABLE_CODES: ReadonlySet<string> = new Set([
+	DiagnosticCode.CoveredPattern,
+	DiagnosticCode.DuplicatePattern,
+	DiagnosticCode.UnusedPattern,
+]);
 
-	const { lint } = getConfig();
-	const file = await parse(document);
+export const DIAGNOSTIC_SOURCE = "ignore";
 
-	collection.set(document.uri, [
-		...checkCoveredPatterns(file, convertSeverity(lint.coveredPatterns)),
-		...checkDuplicatePatterns(file, convertSeverity(lint.duplicatePatterns)),
-		...checkUnusedPatterns(file, convertSeverity(lint.unusedPatterns)),
-	]);
-}
+const DEBOUNCE_MS = 250;
 
-function checkCoveredPatterns(file: IgnoreFile, severity: number): Diagnostic[] {
-	if (severity === -1) return [];
+export class DiagnosticsController implements Disposable {
+	readonly #collection = languages.createDiagnosticCollection(DIAGNOSTIC_SOURCE);
+	readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
 
-	const ignored = new Set<string>();
-	const unignored = new Set<string>();
+	/**
+	 * The document version each published set of diagnostics was computed for.
+	 */
+	readonly #versions = new Map<string, number>();
+	readonly #subscriptions: Disposable[];
 
-	let intersection: Set<string>;
-
-	const map = new Map<IgnorePattern, Set<string>>();
-	const matchedMap = new Map<IgnorePattern, Set<string>>();
-
-	const covered: [IgnorePattern, IgnorePattern][] = [];
-
-	for (const pattern of file.patterns) {
-		matchedMap.set(pattern, new Set(pattern.matches.map((m) => m.text)));
-	}
-
-	for (const pattern of file.patterns) {
-		const matched = matchedMap.get(pattern);
-		if (!matched) continue;
-
-		if (!pattern.isNegated) {
-			matched.forEach((path) => ignored.add(path));
-			intersection = unignored.intersection(matched);
-
-			if (removeAll(unignored, intersection)) {
-				continue;
-			}
-		} else {
-			matched.forEach((path) => unignored.add(path));
-			intersection = ignored.intersection(matched);
-
-			if (removeAll(ignored, intersection)) {
-				continue;
-			}
-		}
-
-		for (const recent of map.keys()) {
-			const recentValues = map.get(recent);
-
-			if (!recentValues?.size || !matched.size) {
-				continue;
-			}
-
-			if (pattern.isNegated === recent.isNegated) {
-				if (recentValues.isSupersetOf(matched)) {
-					covered.push([recent, pattern]);
-				} else if (matched.isSupersetOf(recentValues)) {
-					covered.push([pattern, recent]);
+	public constructor(private readonly analyzer: IgnoreAnalyzer) {
+		this.#subscriptions = [
+			workspace.onDidOpenTextDocument((document) => this.#schedule(document, 0)),
+			workspace.onDidChangeTextDocument((event) => this.#schedule(event.document)),
+			workspace.onDidCloseTextDocument((document) => this.#clear(document)),
+			workspace.onDidChangeConfiguration((event) => {
+				if (event.affectsConfiguration("ignore.lint")) {
+					this.#refreshAll();
 				}
-			} else if (intersection.isSupersetOf(recentValues)) {
-				covered.push([pattern, recent]);
-			}
-		}
+			}),
+			analyzer.onDidChange(() => this.#refreshAll()),
+		];
 
-		map.set(pattern, matched);
+		this.#refreshAll();
 	}
 
-	return covered.reduce<Diagnostic[]>(
-		(diags, [original, problem]) => [
-			...diags,
-			{
-				code: DiagnosticCode.CoveredPattern,
-				severity,
-				range: problem.range,
-				message: `'${problem.text}' is covered by '${original.text}'`,
-				source: "ignore",
-			},
-		],
-		[],
-	);
+	/**
+	 * Whether the document's diagnostics reflect its current text. They lag edits by the
+	 * debounce delay, during which their ranges may point at the wrong lines.
+	 */
+	public isCurrent(document: TextDocument): boolean {
+		return this.#versions.get(document.uri.toString()) === document.version;
+	}
+
+	#refreshAll(): void {
+		for (const document of workspace.textDocuments) {
+			this.#schedule(document, 0);
+		}
+	}
+
+	#schedule(document: TextDocument, delay = DEBOUNCE_MS): void {
+		if (!isIgnoreDocument(document)) {
+			// Handles a document switching away from the ignore language
+			this.#clear(document);
+			return;
+		}
+
+		const key = document.uri.toString();
+		clearTimeout(this.#timers.get(key));
+
+		this.#timers.set(
+			key,
+			setTimeout(() => {
+				this.#timers.delete(key);
+				void this.#update(document);
+			}, delay),
+		);
+	}
+
+	async #update(document: TextDocument): Promise<void> {
+		const version = document.version;
+		let result: DocumentAnalysis;
+
+		try {
+			result = await this.analyzer.get(document);
+		} catch (error) {
+			// Cancellation comes from a newer edit or file change, which reschedules anyway
+			if (!(error instanceof CancellationError)) {
+				reportAnalysisError(error);
+			}
+			return;
+		}
+
+		// A newer edit has already scheduled another update
+		if (document.isClosed || document.version !== version) {
+			return;
+		}
+
+		this.#collection.set(document.uri, computeDiagnostics(document, result));
+		this.#versions.set(document.uri.toString(), version);
+	}
+
+	#clear(document: TextDocument): void {
+		const key = document.uri.toString();
+		clearTimeout(this.#timers.get(key));
+		this.#timers.delete(key);
+		this.#versions.delete(key);
+		this.#collection.delete(document.uri);
+	}
+
+	public dispose(): void {
+		for (const timer of this.#timers.values()) {
+			clearTimeout(timer);
+		}
+
+		for (const subscription of this.#subscriptions) {
+			subscription.dispose();
+		}
+
+		this.#collection.dispose();
+	}
 }
 
-function checkDuplicatePatterns(file: IgnoreFile, severity: number): Diagnostic[] {
-	if (severity === -1) return [];
-
-	const duplicates = new Map<string, IgnorePattern[]>();
+export function computeDiagnostics(document: TextDocument, result: DocumentAnalysis): Diagnostic[] {
+	const { patterns, analysis } = result;
 	const diagnostics: Diagnostic[] = [];
 
-	for (const pattern of file.patterns) {
-		if (duplicates.has(pattern.text)) {
-			duplicates.get(pattern.text)!.push(pattern);
-		} else {
-			duplicates.set(pattern.text, [pattern]);
+	function severity(rule: LintRule): DiagnosticSeverity | undefined {
+		return config.lintSeverity(rule, document.uri);
+	}
+
+	function related(index: number, message: string): DiagnosticRelatedInformation[] {
+		return [
+			new DiagnosticRelatedInformation(
+				new Location(document.uri, patternRange(patterns[index])),
+				message,
+			),
+		];
+	}
+
+	function push(
+		index: number,
+		code: DiagnosticCode,
+		level: DiagnosticSeverity,
+		message: string,
+		extra: Partial<Diagnostic> = {},
+	): void {
+		const diagnostic = new Diagnostic(patternRange(patterns[index]), message, level);
+		diagnostic.code = code;
+		diagnostic.source = DIAGNOSTIC_SOURCE;
+		Object.assign(diagnostic, extra);
+		diagnostics.push(diagnostic);
+	}
+
+	const duplicates = findDuplicates(patterns);
+	const duplicateSeverity = severity("duplicatePatterns");
+
+	if (duplicateSeverity !== undefined) {
+		for (const [i, first] of duplicates) {
+			push(
+				i,
+				DiagnosticCode.DuplicatePattern,
+				duplicateSeverity,
+				`'${patterns[i].text}' is already defined on line ${patterns[first].line + 1}`,
+				{
+					tags: [DiagnosticTag.Unnecessary],
+					relatedInformation: related(first, "First definition"),
+				},
+			);
 		}
 	}
 
-	for (const patterns of duplicates.values()) {
-		if (patterns.length === 1) continue;
+	if (!analysis) {
+		return diagnostics;
+	}
 
-		for (let i = 1; i < patterns.length; i++) {
-			diagnostics.push({
-				code: DiagnosticCode.DuplicatePattern,
-				severity,
-				range: patterns[i].range,
-				message: `'${patterns[i].text}' is defined more than once`,
-				source: "ignore",
-			});
+	const coveredSeverity = severity("coveredPatterns");
+	const negationSeverity = severity("ineffectiveNegations");
+
+	// Unused/covered need the whole tree; with a partial walk they'd be guesses
+	const unusedSeverity = analysis.truncated ? undefined : severity("unusedPatterns");
+
+	for (let i = 0; i < patterns.length; i++) {
+		const pattern = patterns[i];
+		const { coveredBy, blockedBy, blockedDirectory, fileCount, folderCount } =
+			analysis.patterns[i];
+
+		if (blockedBy !== undefined) {
+			if (negationSeverity !== undefined) {
+				push(
+					i,
+					DiagnosticCode.IneffectiveNegation,
+					negationSeverity,
+					`'${pattern.text}' has no effect because '${blockedDirectory}/' is excluded by '${patterns[blockedBy].text}' (line ${patterns[blockedBy].line + 1}), and git can't re-include paths inside an excluded directory`,
+					{ relatedInformation: related(blockedBy, "Excludes the parent directory") },
+				);
+			}
+
+			continue;
+		}
+
+		if (duplicates.has(i)) {
+			continue;
+		}
+
+		if (coveredBy !== undefined && !analysis.truncated) {
+			if (coveredSeverity === undefined) {
+				continue;
+			}
+
+			if (coveredBy === null) {
+				push(
+					i,
+					DiagnosticCode.CoveredPattern,
+					coveredSeverity,
+					`'${pattern.text}' has no effect because nothing it matches is ignored`,
+					{ tags: [DiagnosticTag.Unnecessary] },
+				);
+			} else {
+				const coverer = patterns[coveredBy];
+
+				push(
+					i,
+					DiagnosticCode.CoveredPattern,
+					coveredSeverity,
+					`'${pattern.text}' is covered by '${coverer.text}' (line ${coverer.line + 1})`,
+					{
+						tags: [DiagnosticTag.Unnecessary],
+						relatedInformation: related(coveredBy, "Covering pattern"),
+					},
+				);
+			}
+
+			continue;
+		}
+
+		if (unusedSeverity !== undefined && !fileCount && !folderCount && pattern.body) {
+			push(
+				i,
+				DiagnosticCode.UnusedPattern,
+				unusedSeverity,
+				`'${pattern.text}' doesn't match anything`,
+				{
+					tags: [DiagnosticTag.Unnecessary],
+				},
+			);
 		}
 	}
 
 	return diagnostics;
 }
 
-function checkUnusedPatterns(file: IgnoreFile, severity: number): Diagnostic[] {
-	if (severity === -1) return [];
+// Shown once if analysis fails unexpectedly, rather than on every keystroke.
+let reportedError = false;
 
-	return file.patterns.reduce<Diagnostic[]>((diags, pattern) => {
-		if (!pattern.matches.length) {
-			diags.push({
-				code: DiagnosticCode.UnusedPattern,
-				severity,
-				range: pattern.range,
-				message: `'${pattern.text}' is unused`,
-				source: "ignore",
-			});
-		}
-
-		return diags;
-	}, []);
-}
-
-function removeAll(source: Set<string>, other: Set<string>) {
-	let removed = false;
-
-	for (const pattern of other) {
-		if (source.delete(pattern) && !removed) {
-			removed = true;
-		}
+export function reportAnalysisError(error: unknown): void {
+	if (reportedError) {
+		return;
 	}
+	reportedError = true;
 
-	return removed;
-}
-
-function convertSeverity(level: LintSeverity) {
-	switch (level) {
-		case "off":
-			return -1;
-		case "warn":
-			return DiagnosticSeverity.Warning;
-		case "error":
-			return DiagnosticSeverity.Error;
-	}
+	void window.showErrorMessage(`Ignore: failed to analyze file (${String(error)})`);
 }
