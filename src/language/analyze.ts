@@ -233,41 +233,36 @@ function findRedundantPatterns(
 		const coverers = new Map<number | null, number>();
 		let removable = true;
 
+		const ignores = !patterns[p].negated;
+
 		for (const id of entries) {
-			const matching = entryMatches[id];
-
-			let last = -1;
-			let previous = -1;
-
-			for (let k = matching.length - 1; k >= 0; k--) {
-				const index = matching[k];
-				if (removed[index]) {
-					continue;
-				}
-
-				if (last === -1) {
-					last = index;
-				} else {
-					previous = index;
-					break;
-				}
-			}
+			// The last three surviving patterns matching this entry, latest first
+			const [last, previous, beforePrevious] = lastKept(entryMatches[id], removed, 3);
+			const ignoredBy = (index: number | undefined) =>
+				index !== undefined && !patterns[index].negated;
 
 			let coverer: number | null;
 
-			if (last !== p) {
-				// A later pattern decides this entry regardless
-				coverer = last;
-			} else {
-				const ignores = !patterns[p].negated;
-				const previousIgnores = previous !== -1 && !patterns[previous].negated;
-
-				if (ignores !== previousIgnores) {
+			if (last === p) {
+				if (ignores !== ignoredBy(previous)) {
 					removable = false;
 					break;
 				}
 
-				coverer = previous === -1 ? null : previous;
+				coverer = previous ?? null;
+			} else if (ignoredBy(last) === ignores) {
+				// A later pattern of the same kind decides this entry regardless
+				coverer = last;
+			} else if (previous !== p) {
+				// A later negation overrides a different pattern, which is what covers this one
+				coverer = ignoredBy(previous) === ignores ? previous! : last;
+			} else if (ignores && ignoredBy(beforePrevious) === ignoredBy(last)) {
+				// This is the pattern a later negation makes an exception to. Removing it
+				// wouldn't change the verdict today, but would leave the negation pointless.
+				removable = false;
+				break;
+			} else {
+				coverer = beforePrevious ?? last;
 			}
 
 			coverers.set(coverer, (coverers.get(coverer) ?? 0) + 1);
@@ -280,6 +275,21 @@ function findRedundantPatterns(
 	}
 
 	return removed;
+}
+
+/**
+ * The last `count` indices in `matching` that haven't been removed, latest first.
+ */
+function lastKept(matching: number[], removed: boolean[], count: number): number[] {
+	const kept: number[] = [];
+
+	for (let k = matching.length - 1; k >= 0 && kept.length < count; k--) {
+		if (!removed[matching[k]]) {
+			kept.push(matching[k]);
+		}
+	}
+
+	return kept;
 }
 
 /**

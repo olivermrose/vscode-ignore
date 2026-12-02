@@ -117,6 +117,22 @@ describe("coverage", () => {
 		expect(get("!debug.log").coveredBy).toBeUndefined();
 	});
 
+	it("does not flag a pattern when negations re-include every match", async () => {
+		const { get } = await run("src/*\n!src/index.ts\n!src/util.ts\n!src/generated/");
+
+		expect(get("src/*").coveredBy).toBeUndefined();
+		expect(get("!src/index.ts").coveredBy).toBeUndefined();
+		expect(get("!src/util.ts").coveredBy).toBeUndefined();
+		expect(get("!src/generated/").coveredBy).toBeUndefined();
+	});
+
+	it("points a pattern beside a negation's base at that base", async () => {
+		const { get, text } = await run("src/*\nsrc/util.ts\n!src/util.ts", "git", ["src/util.ts"]);
+
+		expect(get("src/*").coveredBy).toBeUndefined();
+		expect(text(get("src/util.ts").coveredBy)).toBe("src/*");
+	});
+
 	it("does not flag a pattern overridden only between two negations", async () => {
 		const { get } = await run("*.log\n!debug.log\ndebug.log");
 
